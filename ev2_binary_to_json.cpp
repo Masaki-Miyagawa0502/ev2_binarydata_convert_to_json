@@ -1,3 +1,5 @@
+///g++ -std=c++17 -O2 -Wall -Wextra ev2_binary_to_json.cpp -o ev2_binary_to_json
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -101,6 +103,21 @@ bool utc_us(const Bytes&b,size_t p,int64_t&out){
     return true;
 }
 using Anchor = std::pair<int64_t,int64_t>; // uptime us, Unix us
+bool read_anchor(const Bytes& b, size_t p, Anchor& anchor){
+    const uint32_t enb = u32(b,p + 16);
+    int64_t utc;
+    if (!(enb & 1u) || !utc_us(b,p,utc)) {
+        return false;
+    }
+    const uint32_t sys = u32(b,p + 8);
+    const uint32_t latency = (enb & (1u << 13)) ? u16(b,p + 112) : 0;
+    const int64_t measurement_ms = int64_t(sys) - latency;
+    if (measurement_ms < 0) {
+        return false;
+    }
+    anchor = {measurement_ms * 1000, utc};
+    return true;
+}
 using Fields = std::vector<std::pair<std::string,std::string> >;
 void add(Fields&f,const std::string&k,double x){
     f.emplace_back(k,num(x));
@@ -268,24 +285,20 @@ int main(int argc,char** argv){
             ++q;
             continue;
         } if (b[q + 3] == 0x18 && b[q + 2] == 131) {
-            int64_t utc;
-            uint32_t enb = u32(b,q + 16);
-            if ((enb & 1u) && utc_us(b,q,utc)) {
-                uint32_t sys = u32(b,q + 8);
-                uint32_t lat = (enb & (1u << 13))?u16(b,q + 112):0;
-                int64_t ms = int64_t(sys) - lat;
-                if (ms >= 0) {
-                    anchors.emplace_back(ms * 1000,utc);
-                }
+            Anchor anchor;
+            if (read_anchor(b,q,anchor)) {
+                anchors.push_back(anchor);
             }
         } q += n;
     }
-    out << "{\n  \"schema_version\": 4,\n  \"device_name\": \"ev2\",\n  \"device_type\": \"ev_series\",\n  \"source_file\": " << quote(input) << ",\n  \"source_bytes\": " << b.size() << ",\n  \"host_rx_timestamp_available\": false,\n  \"notes\": [\"CMD 0x18 GNSS UTC year 1970 or earlier is ignored as a time anchor. The anchor pairs UTC with SYSTIME minus LATENCY when ENB bit 13 is set; otherwise SYSTIME is used. The first valid pair defines a constant UTC-to-device-time offset for all records.\",\"CMD 0x13, CAN messages, and configuration messages are omitted. NaN and Infinity are represented by null.\"],\n  \"units\": {\"ev_series\": \"device_timestamp_us uses Unix epoch microseconds when valid CMD 0x18 UTC anchors exist; otherwise it remains device uptime microseconds. Euler angles: rad; heading/course: deg; gyroscope: rad/s; acceleration: m/s^2; latitude/longitude: deg; altitude: m; GNSS velocity: m/s\"},\n  \"records\": [\n";
+    out << "{\n  \"schema_version\": 4,\n  \"device_name\": \"ev2\",\n  \"device_type\": \"ev_series\",\n  \"source_file\": " << quote(input) << ",\n  \"source_bytes\": " << b.size() << ",\n  \"host_rx_timestamp_available\": false,\n  \"notes\": [\"CMD 0x18 GNSS UTC year 1970 or earlier is ignored as a time anchor. The anchor pairs UTC with SYSTIME minus LATENCY when ENB bit 13 is set; otherwise SYSTIME is used. Each valid pair updates the offset for subsequent records. Records before the first pair use that first offset.\",\"CMD 0x13, CAN messages, and configuration messages are omitted. NaN and Infinity are represented by null.\"],\n  \"units\": {\"ev_series\": \"device_timestamp_us uses Unix epoch microseconds when valid CMD 0x18 UTC anchors exist; otherwise it remains device uptime microseconds. Euler angles: rad; heading/course: deg; gyroscope: rad/s; acceleration: m/s^2; latitude/longitude: deg; altitude: m; GNSS velocity: m/s\"},\n  \"records\": [\n";
     std::map<std::string,uint64_t>counts;
     uint64_t crc = 0,lenerr = 0,discard = 0,ignored = 0;
     size_t p = 0;
     bool first = true;
     double latest_pitch_deg = std::numeric_limits<double>::quiet_NaN();
+    // Use the first valid pair for records preceding the first GNSS sync.
+    int64_t utc_offset_us = anchors.empty() ? 0 : anchors.front().second - anchors.front().first;
     while (p + 1 < b.size()) {
         if (b[p] != 0xaa || b[p + 1] != 0x55) {
             ++p;
@@ -320,6 +333,12 @@ int main(int argc,char** argv){
         if (cmd == 0x10) {
             latest_pitch_deg = f32(b,p + 12);
         }
+        if (cmd == 0x18) {
+            Anchor anchor;
+            if (read_anchor(b,p,anchor)) {
+                utc_offset_us = anchor.second - anchor.first;
+            }
+        }
         std::string kind;
         Fields f;
         Fields heading;
@@ -337,7 +356,7 @@ int main(int argc,char** argv){
             }
             int64_t t = std::stoll(ts->second);
             if (!anchors.empty()) {
-                ts->second = std::to_string(t + anchors.front().second - anchors.front().first);
+                ts->second = std::to_string(t + utc_offset_us);
                 values.emplace_back("device_timestamp_basis",quote("unix_time_us"));
             } else {
                 values.emplace_back("device_timestamp_basis",quote("device_uptime_us"));
