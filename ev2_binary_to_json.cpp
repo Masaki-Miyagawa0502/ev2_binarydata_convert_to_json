@@ -131,7 +131,7 @@ std::string fields_json(const Fields&f){
         s += quote(f[i].first) + ": " + f[i].second;
     } return s + "}";
 }
-bool decode(const Bytes&b,size_t p,uint8_t cmd,std::string&kind,Fields&f,Fields&heading,double latest_pitch_deg){
+bool decode(const Bytes&b,size_t p,uint8_t cmd,std::string&kind,Fields&f,Fields&heading,double latest_roll_deg){
     if (cmd == 0x10) {
         kind = "euler";
         f.emplace_back("device_timestamp_us",std::to_string(uint64_t(u32(b,p + 4)) * 1000));
@@ -231,8 +231,8 @@ bool decode(const Bytes&b,size_t p,uint8_t cmd,std::string&kind,Fields&f,Fields&
         heading.emplace_back("device_timestamp_us",std::to_string(meas_ms * 1000));
         add(heading,"true_heading_deg",f32(b,p + 100));
         add(heading,"true_heading_accuracy_deg",f32(b,p + 104));
-        if (std::isfinite(latest_pitch_deg)) {
-            add(heading,"pitch_deg",latest_pitch_deg);
+        if (std::isfinite(latest_roll_deg)) {
+            add(heading,"pitch_deg",latest_roll_deg);
         }
     }
     return true;
@@ -296,7 +296,7 @@ int main(int argc,char** argv){
     uint64_t crc = 0,lenerr = 0,discard = 0,ignored = 0;
     size_t p = 0;
     bool first = true;
-    double latest_pitch_deg = std::numeric_limits<double>::quiet_NaN();
+    double latest_roll_deg = std::numeric_limits<double>::quiet_NaN();
     // Use the first valid pair for records preceding the first GNSS sync.
     int64_t utc_offset_us = anchors.empty() ? 0 : anchors.front().second - anchors.front().first;
     while (p + 1 < b.size()) {
@@ -331,7 +331,7 @@ int main(int argc,char** argv){
             continue;
         }
         if (cmd == 0x10) {
-            latest_pitch_deg = f32(b,p + 12);
+            latest_roll_deg = f32(b,p + 16);
         }
         if (cmd == 0x18) {
             Anchor anchor;
@@ -342,7 +342,7 @@ int main(int argc,char** argv){
         std::string kind;
         Fields f;
         Fields heading;
-        if (!decode(b,p,cmd,kind,f,heading,latest_pitch_deg)) {
+        if (!decode(b,p,cmd,kind,f,heading,latest_roll_deg)) {
             ++ignored;
             p += n;
             continue;
